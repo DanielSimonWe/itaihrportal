@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Itaihr.Api/Itaihr.Api.csproj" />
+    <Project Path="src/Itaihr.Core/Itaihr.Core.csproj" />
+    <Project Path="src/Itaihr.Migrations.PostgreSQL/Itaihr.Migrations.PostgreSQL.csproj" />
+  </Folder>
+  <Project Path="../../_tests/Itaihr.Tests/Itaihr.Tests.csproj" />
+  <Project Path="../worker/src/Itaihr.Worker/Itaihr.Worker.csproj" />
+</Solution>

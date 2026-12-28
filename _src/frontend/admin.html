@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verwaltung – ITAIHR</title>
+<meta name="description" content="Interner Bereich">
+<meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="admin.css?v=1">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>window.__API_BASE__='__PORT_8002__'</script>
+</head>
+<body>
+<a class="skip" href="#content">Zum Inhalt springen</a>
+
+<main class="login" id="login" hidden>
+  <div class="login__box">
+    <img src="assets/itaihr-logo.svg" alt="ITAIHR" width="134" height="64">
+    <h1>Verwaltung</h1>
+    <form id="loginForm">
+      <label class="field"><span>E-Mail</span><input type="email" name="email" required autocomplete="username"></label>
+      <label class="field"><span>Passwort</span><input type="password" name="password" required autocomplete="current-password"></label>
+      <label class="field"><span>MFA-Code</span><input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 Ziffern"></label>
+      <p class="hint" id="mfaHint" hidden>Lokal reicht der Code 123456.</p>
+      <button class="btn btn--primary" type="submit">Anmelden</button>
+      <p class="form-msg" role="status"></p>
+    </form>
+    <form id="mfaSetup" hidden>
+      <p class="hint">Administratoren müssen MFA einrichten. Secret in einer Authenticator-App hinterlegen und den Code bestätigen.</p>
+      <p class="mono" id="mfaSecret"></p>
+      <label class="field"><span>MFA-Code</span><input name="code" inputmode="numeric" maxlength="6" required></label>
+      <button class="btn btn--primary" type="submit">MFA bestätigen</button>
+      <p class="form-msg" role="status"></p>
+    </form>
+  </div>
+</main>
+
+<div class="shell" id="shell" hidden>
+  <aside class="side" id="side">
+    <a class="side__brand" href="#/uebersicht"><img src="assets/itaihr-logo.svg" alt="ITAIHR" width="96" height="46"><span>Verwaltung</span></a>
+    <nav class="side__nav" id="sideNav" aria-label="Verwaltung"></nav>
+    <div class="side__foot" id="sideFoot"></div>
+  </aside>
+  <div class="side__shade" id="shade" hidden></div>
+  <div class="main">
+    <header class="top">
+      <button class="top__menu" id="menuBtn" type="button" aria-controls="side" aria-expanded="false" aria-label="Menü öffnen"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+      <div class="top__title"><nav class="crumb" id="crumb" aria-label="Pfad"></nav><h1 id="pageTitle" tabindex="-1"></h1><p id="pageSub"></p></div>
+      <div class="top__actions" id="pageActions"></div>
+    </header>
+    <nav class="tabs" id="tabs" aria-label="Reiter" hidden></nav>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+
+<dialog class="drawer" id="drawer" aria-labelledby="drawerTitle"><div class="drawer__in" id="drawerIn"></div></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="activity.js"></script>
+<script src="admin.js?v=9"></script>
+<script src="admin-pages.js?v=4"></script>
+</body>
+</html>

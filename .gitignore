@@ -1,0 +1,59 @@
+# Archive und Analyse-Snapshots
+*.zip
+_analysis/
+
+# Secrets und lokale Konfiguration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+_config/local/
+.admin_password
+
+# Datenbanken, Backups, Laufzeit
+*.db
+*.sqlite
+*.sqlite3
+backups/
+*.dump
+*.sql.gz
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+
+# Local runtime
+var/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node (falls später benötigt)
+node_modules/
+dist/
+.cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Logs
+*.log
+logs/

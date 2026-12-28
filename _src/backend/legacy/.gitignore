@@ -1,0 +1,4 @@
+*.db
+.admin_password
+__pycache__/
+.env
