@@ -43,7 +43,7 @@ public sealed class AdminActivityDigestService(
             .Take(500)
             .ToList();
 
-        var to = options.AdminEmail;
+        var to = string.IsNullOrWhiteSpace(options.OpsNotifyEmail) ? options.AdminEmail : options.OpsNotifyEmail;
         if (string.IsNullOrWhiteSpace(to) || !to.Contains('@'))
         {
             log.LogWarning("Admin-Digest übersprungen: keine Admin-Adresse.");

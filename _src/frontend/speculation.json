@@ -1,0 +1,1 @@
+{"prerender":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"*admin*"}},{"not":{"selector_matches":"[target=_blank],[download]"}}]},"eagerness":"moderate"}]}

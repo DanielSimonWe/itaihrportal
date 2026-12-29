@@ -15,12 +15,14 @@
   const raw = window.__API_BASE__ || '__PORT_8002__';
   const unresolved = String(raw).startsWith('__PORT_');
   const API = unresolved ? '' : raw.replace(/\/$/, '');
+  const csrf = () => { const m = document.cookie.match(/(?:^|; )itaihr_csrf=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
 
   async function api(path, body, method) {
     if (API === null) throw new Error('offline');
     const opt = { method: method || (body ? 'POST' : 'GET'), headers: { 'X-Lang': LANG }, credentials: 'same-origin' };
     if (window.ITAI && window.ITAI.providerToken) opt.headers['X-Provider-Token'] = window.ITAI.providerToken;
     if (window.ITAI && window.ITAI.userToken) opt.headers['X-User-Token'] = window.ITAI.userToken;
+    if (csrf()) opt.headers['X-CSRF-Token'] = csrf();
     if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 15000); opt.signal = ctrl.signal;
     let res;
@@ -30,7 +32,12 @@
     if (!res.ok) { const e = new Error(data.error || 'Error'); e.status = res.status; throw e; }
     return data;
   }
-  const beacon = (path, body) => { if (API !== null) fetch(`${API}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {}); };
+  const beacon = (path, body) => {
+    if (API === null) return;
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf()) headers['X-CSRF-Token'] = csrf();
+    fetch(`${API}${path}`, { method: 'POST', headers, body: JSON.stringify(body), keepalive: true, credentials: 'same-origin' }).catch(() => {});
+  };
 
   /* ---------- Forms ---------- */
   // <form data-api="/api/lead" data-kind="beratung"> ... <p class="form-msg" role="status"></p>
@@ -68,6 +75,7 @@
   /* ---------- Dialogs ---------- */
   function initDialogs() {
     document.addEventListener('click', e => {
+      if (e.target.closest('[data-print]')) { e.preventDefault(); window.print(); return; }
       const o = e.target.closest('[data-open]');
       if (o) {
         const d = document.getElementById(o.dataset.open); if (!d) return;
@@ -187,7 +195,7 @@ document.addEventListener('click',function(e){
   try {
     if (HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) {
       var s = document.createElement('script'); s.type = 'speculationrules';
-      s.textContent = JSON.stringify({prerender:[{source:'document',where:{and:[{href_matches:'/*'},{not:{href_matches:'*admin*'}},{not:{selector_matches:'[target=_blank],[download]'}}]},eagerness:'moderate'}]});
+      s.src = '../speculation.json';
       document.head.appendChild(s);
     } else {
       var done = {};

@@ -19,6 +19,7 @@ public sealed class AppOptions
     public string SmtpFromName { get; set; } = "ITAIHR";
     public string SupportEmail { get; set; } = "kontakt@itaihr.com";
     public string? AdminEmail { get; set; }
+    public string? OpsNotifyEmail { get; set; }
     public string FrontendRoot { get; set; } = "";
     public string CatalogRoot { get; set; } = "";
     public string MailDropPath { get; set; } = "";
@@ -26,7 +27,10 @@ public sealed class AppOptions
     public int AuditUnlockMinutes { get; set; } = 15;
     public int LoginRateLimit { get; set; } = 10;
     public int RequestRateLimit { get; set; } = 120;
+    public int PublicWriteRateLimit { get; set; } = 30;
+    public int PublicWriteBodyLimit { get; set; } = 32_768;
     public bool IsDevelopment => EnvironmentName.Equals("development", StringComparison.OrdinalIgnoreCase);
+    public bool IsProduction => EnvironmentName.Equals("production", StringComparison.OrdinalIgnoreCase);
     public bool MailEnabled => !string.IsNullOrWhiteSpace(SmtpHost) && !string.IsNullOrWhiteSpace(SmtpFrom);
     public string? PayPalClientId { get; set; }
     public string? PayPalSecret { get; set; }

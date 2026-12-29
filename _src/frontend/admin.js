@@ -8,20 +8,23 @@
   const LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
   /* ---------- Sitzung und API ---------- */
-  const KEY = 'itaihr_admin_token';
   const AUDIT_KEY = 'itaihr_audit_token';
   let token = null;
   let auditToken = null;
-  try { token = sessionStorage.getItem(KEY); auditToken = sessionStorage.getItem(AUDIT_KEY); } catch {}
-  function setToken(t) { token = t; try { t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY); } catch {} }
+  try { sessionStorage.removeItem('itaihr_admin_token'); auditToken = sessionStorage.getItem(AUDIT_KEY); } catch {}
+  function setToken(t) { token = t ? 'session' : null; }
   function setAuditToken(t) { auditToken = t; try { t ? sessionStorage.setItem(AUDIT_KEY, t) : sessionStorage.removeItem(AUDIT_KEY); } catch {} }
+  const csrf = () => { const m = document.cookie.match(/(?:^|; )itaihr_csrf=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
 
   async function call(path, body, method) {
     let r;
     try {
+      const headers = { 'Content-Type': 'application/json', ...(auditToken ? { 'X-Audit-Token': auditToken } : {}) };
+      if (csrf()) headers['X-CSRF-Token'] = csrf();
       r = await fetch(API + path, {
         method: method || (body ? 'POST' : 'GET'),
-        headers: { 'Content-Type': 'application/json', ...(token ? { 'X-Admin-Token': token } : {}), ...(auditToken ? { 'X-Audit-Token': auditToken } : {}) },
+        credentials: 'same-origin',
+        headers,
         body: body ? JSON.stringify(body) : undefined
       });
     } catch { throw new Error('Backend nicht erreichbar.'); }
@@ -196,8 +199,8 @@
     e.preventDefault(); const f = e.target, m = $('.form-msg', f);
     m.textContent = '';
     try {
-      const d = await call('/api/admin/login', { email: f.email.value, password: f.password.value, totp: f.totp.value });
-      setToken(d.token); f.reset(); showShell();
+      await call('/api/admin/login', { email: f.email.value, password: f.password.value, totp: f.totp.value });
+      setToken('session'); f.reset(); showShell();
     } catch (err) {
       m.className = 'form-msg is-err'; m.textContent = err.message;
       if (!/MFA zuerst einrichten/i.test(err.message)) return;
@@ -218,6 +221,6 @@
   window.ADMIN = {
     $, esc, call, date, num, eur, badge, link, mail, plain, json, kv, select, empty, toast, download, table, list,
     openDrawer, closeDrawer, actions, mem, isDirty: () => dirty, render, refreshCounts, setToken, setAuditToken, showLogin, clean: () => { dirty = false; }, loadCounts: async () => ({}),
-    start(n, p) { nav = n; pages = p; if (token) showShell(); else showLogin(); }
+    start(n, p) { nav = n; pages = p; call('/api/admin/summary').then(() => { setToken('session'); showShell(); }).catch(() => showLogin()); }
   };
 })();

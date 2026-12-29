@@ -18,6 +18,8 @@ public class RateLimitTests
         for (var i = 0; i < 4; i++)
             last = await client.PostAsJsonAsync("/api/auth/login", new { email = "niemand@example.com", password = "CorrectHorseBattery" });
         Assert.Equal(HttpStatusCode.TooManyRequests, last!.StatusCode);
+        Assert.True(last.Headers.Contains("Retry-After"));
+        Assert.Equal("60", last.Headers.GetValues("Retry-After").Single());
     }
 
     private sealed class TightLoginFactory : WebApplicationFactory<Program>
@@ -39,6 +41,7 @@ public class RateLimitTests
             Environment.SetEnvironmentVariable("LLM_API_KEY", "");
             Environment.SetEnvironmentVariable("LOGIN_RATE_LIMIT", "3");
             Environment.SetEnvironmentVariable("REQUEST_RATE_LIMIT", "10000");
+            Environment.SetEnvironmentVariable("PUBLIC_WRITE_RATE_LIMIT", "10000");
         }
 
         protected override Microsoft.Extensions.Hosting.IHost CreateHost(Microsoft.Extensions.Hosting.IHostBuilder builder)

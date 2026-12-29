@@ -277,7 +277,7 @@ h3{font-size:var(--text-lg);font-weight:700}
 }
 /* --- echte Inhalte --- */
 .job__title a:hover,.news__item h3 a:hover,.news__lead h3 a:hover,.threads a:hover,.events a:hover strong,.guides__list a:hover{color:var(--color-cyan)}
-.job__teaser{font-size:var(--text-xs);color:var(--color-text-muted);margin-top:var(--space-2);max-width:80ch;line-height:1.5}
+.job__teaser{font-size:var(--text-xs);color:var(--color-text-muted);margin-top:var(--space-2);max-width:80ch;line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .job__right .link-btn{white-space:nowrap}
 .more{display:flex;justify-content:center;margin-top:var(--space-5)}
 .check--inline{align-self:end;padding-bottom:var(--space-2);font-size:var(--text-xs)}

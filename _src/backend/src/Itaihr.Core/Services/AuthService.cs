@@ -13,7 +13,8 @@ public sealed class AuthService(
     TokenHasher tokens,
     FieldEncryptor encryptor,
     MailOutbox mail,
-    ActivityLogService activity)
+    ActivityLogService activity,
+    OpsNotify ops)
 {
     public async Task<(bool Ok, string? Error, AppUser? User)> RegisterAsync(
         string email, string password, string displayName, string role, CancellationToken ct = default)
@@ -37,9 +38,15 @@ public sealed class AuthService(
         if (role != RoleNames.User)
             user.Roles.Add(new UserRole { Role = role, User = user });
         db.Users.Add(user);
-        await IssueEmailTokenAsync(user, "verify", ct);
+        var mailed = await IssueEmailTokenAsync(user, "verify", ct);
+        if (options.MailEnabled && !mailed)
+        {
+            db.ChangeTracker.Clear();
+            return (false, "Die Bestätigungsmail konnte nicht gesendet werden. Bitte später erneut versuchen.", null);
+        }
         await db.SaveChangesAsync(ct);
         await activity.RecordAsync(user.Id, "register", new { role }, ct);
+        await ops.EventAsync("Neue Registrierung", $"E-Mail: {user.Email}\nName: {user.DisplayName}\nRolle: {role}\nStatus: E-Mail noch nicht bestätigt", ct);
         return (true, null, user);
     }
 
@@ -120,6 +127,7 @@ public sealed class AuthService(
         });
         await db.SaveChangesAsync(ct);
         await activity.RecordAsync(user.Id, admin ? "admin_login" : "login", admin ? "admin" : "api", admin ? "/api/admin/login" : "/api/auth/login", new { admin }, ct);
+        await ops.EventAsync(admin ? "Admin-Login" : "Login", $"E-Mail: {user.Email}\nName: {user.DisplayName}", ct);
         return (true, null, raw, user, false);
     }
 
@@ -158,6 +166,7 @@ public sealed class AuthService(
         var profile = await db.ProviderProfiles.FirstOrDefaultAsync(x => x.UserId == user.Id, ct);
         if (profile is not null && profile.Status == AccountStatus.EmailOpen) profile.Status = AccountStatus.InReview;
         await db.SaveChangesAsync(ct);
+        await ops.EventAsync("E-Mail bestätigt", $"E-Mail: {user.Email}\nName: {user.DisplayName}", ct);
         return true;
     }
 
@@ -180,7 +189,7 @@ public sealed class AuthService(
         return true;
     }
 
-    public async Task IssueEmailTokenAsync(AppUser user, string purpose, CancellationToken ct = default)
+    public async Task<bool> IssueEmailTokenAsync(AppUser user, string purpose, CancellationToken ct = default)
     {
         var raw = tokens.NewToken(24);
         var code = tokens.NewNumericCode();
@@ -192,8 +201,12 @@ public sealed class AuthService(
             CodeHash = tokens.Hash(code),
             ExpiresAt = DateTimeOffset.UtcNow.AddHours(24)
         });
-        await mail.SendAsync(user.Email, "ITAIHR: E-Mail bestätigen",
-            $"Bitte bestätigen Sie Ihre E-Mail-Adresse.\nCode: {code}\nLink: {options.PublicBaseUrl}/api/auth/verify-email?token={raw}", ct);
+        var verifyUrl = $"{options.PublicBaseUrl.TrimEnd('/')}/api/auth/verify-email?token={raw}";
+        var verifyText = $"Bitte bestätigen Sie Ihre E-Mail-Adresse.\nCode: {code}\nLink: {verifyUrl}";
+        var verifyHtml = MailTemplate.Html(options, "E-Mail bestätigen",
+            "Bitte bestätigen Sie Ihre E-Mail-Adresse, damit Sie ITAIHR nutzen können. Der Link gilt 24 Stunden.",
+            new MailAction("E-Mail bestätigen", verifyUrl), code);
+        return await mail.SendAsync(user.Email, "ITAIHR: E-Mail bestätigen", verifyText, verifyHtml, ct);
     }
 
     public async Task<(bool Ok, string? Error)> ChangePasswordAsync(AppUser user, string newPassword, CancellationToken ct = default)
@@ -227,8 +240,12 @@ public sealed class AuthService(
         });
         await db.SaveChangesAsync(ct);
         var page = options.PublicBaseUrl.TrimEnd('/') + "/konto.html?reset=" + Uri.EscapeDataString(raw);
-        await mail.SendAsync(user.Email, "ITAIHR: Passwort zurücksetzen",
-            $"Sie können Ihr Passwort über diesen Link zurücksetzen. Der Link gilt 2 Stunden.\n{page}", ct);
+        var resetText = $"Sie können Ihr Passwort über diesen Link zurücksetzen. Der Link gilt 2 Stunden.\n{page}";
+        var resetHtml = MailTemplate.Html(options, "Passwort zurücksetzen",
+            "Sie können Ihr Passwort über den folgenden Button zurücksetzen. Der Link gilt 2 Stunden. Wenn Sie das nicht angefordert haben, ignorieren Sie diese E-Mail.",
+            new MailAction("Passwort zurücksetzen", page));
+        await mail.SendAsync(user.Email, "ITAIHR: Passwort zurücksetzen", resetText, resetHtml, ct);
+        await ops.EventAsync("Passwort-Reset angefordert", $"E-Mail: {user.Email}", ct);
     }
 
     public async Task<(bool Ok, string? Error)> ResetPasswordAsync(string token, string newPassword, CancellationToken ct = default)
@@ -262,6 +279,7 @@ public sealed class AuthService(
         var profile = await db.ProviderProfiles.FirstOrDefaultAsync(x => x.UserId == user.Id, ct);
         if (profile is not null && profile.Status == AccountStatus.EmailOpen) profile.Status = AccountStatus.InReview;
         await db.SaveChangesAsync(ct);
+        await ops.EventAsync("E-Mail bestätigt", $"E-Mail: {user.Email}\nName: {user.DisplayName}", ct);
         return true;
     }
 }

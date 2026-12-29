@@ -32,6 +32,7 @@ builder.Services.AddSingleton<RateLimiter>();
 builder.Services.AddSingleton<IAdminDataSeal, AdminDataSeal>();
 builder.Services.AddSingleton<AuditUnlockStore>();
 builder.Services.AddScoped<MailOutbox>();
+builder.Services.AddScoped<OpsNotify>();
 builder.Services.AddScoped<ActivityLogService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<AuditService>();
@@ -67,6 +68,17 @@ builder.Services.Configure<ForwardedHeadersOptions>(forwarded =>
 
 var app = builder.Build();
 app.UseForwardedHeaders();
+app.Use(async (ctx, next) =>
+{
+    try { await next(); }
+    catch (Exception)
+    {
+        if (ctx.Response.HasStarted) throw;
+        ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        await ctx.Response.WriteAsJsonAsync(new { error = "Interner Fehler." });
+    }
+});
 {
     var seal = app.Services.GetRequiredService<IAdminDataSeal>();
     var testEnv = options.EnvironmentName.Equals("test", StringComparison.OrdinalIgnoreCase);
@@ -74,7 +86,7 @@ app.UseForwardedHeaders();
         throw new InvalidOperationException("Audit-Schlüssel fehlen. AUDIT_KEY_DIR mit audit_pub.pem und audit_priv.pem setzen.");
 }
 
-if (cli is "migrate" or "import-catalog" or "seed" or "copy-sqlite")
+if (cli is "migrate" or "import-catalog" or "seed" or "copy-sqlite" or "seed-testjobs")
 {
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -117,6 +129,16 @@ if (cli is "migrate" or "import-catalog" or "seed" or "copy-sqlite")
         Console.WriteLine($"Aufräumen: {cleaned.Message}");
         return;
     }
+    if (cli == "seed-testjobs")
+    {
+        var created = await TestJobsCatalog.SeedAsync(
+            db,
+            options,
+            scope.ServiceProvider.GetRequiredService<PasswordHasher>(),
+            Path.Combine(FindRepoRoot(Directory.GetCurrentDirectory()), "var", "testjobs-login.txt"));
+        Console.WriteLine($"TESTJOBS bereit. Neue Stellen: {created}.");
+        return;
+    }
     await SeedAdminAsync(scope.ServiceProvider);
     return;
 }
@@ -141,10 +163,13 @@ app.Use(async (ctx, next) =>
     ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
     ctx.Response.Headers["X-Frame-Options"] = "DENY";
     ctx.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
-    ctx.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+    ctx.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     ctx.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
+    if (!options.IsProduction)
+        ctx.Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
     if (!options.IsDevelopment && ctx.Request.IsHttps)
         ctx.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+    SessionAuth.EnsureCsrf(ctx.Response, ctx.Request);
     await next();
 });
 
@@ -156,12 +181,40 @@ app.Use(async (ctx, next) =>
     var login = path.Contains("/login", StringComparison.OrdinalIgnoreCase)
                 || path.Contains("/password", StringComparison.OrdinalIgnoreCase)
                 || path.Contains("/forgot", StringComparison.OrdinalIgnoreCase);
-    var limit = login ? options.LoginRateLimit : options.RequestRateLimit;
-    if (!limiter.Allow($"{ip}:{path}:{login}", limit, TimeSpan.FromMinutes(1)))
+    var publicWrite = HttpMethods.IsPost(ctx.Request.Method) && IsPublicWrite(path);
+    var limit = login ? options.LoginRateLimit : publicWrite ? options.PublicWriteRateLimit : options.RequestRateLimit;
+    var bucket = login ? "login" : publicWrite ? "write" : "req";
+    if (!limiter.Allow($"{ip}:{bucket}:{path}", limit, TimeSpan.FromMinutes(1)))
     {
         ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        ctx.Response.Headers.RetryAfter = "60";
         await ctx.Response.WriteAsJsonAsync(new { error = "Zu viele Anfragen. Bitte kurz warten." });
         return;
+    }
+
+    if (publicWrite)
+    {
+        if (ctx.Request.ContentLength is > 0 and var length && length > options.PublicWriteBodyLimit)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await ctx.Response.WriteAsJsonAsync(new { error = "Die Anfrage ist zu groß." });
+            return;
+        }
+        ctx.Request.EnableBuffering();
+        var total = 0;
+        var buffer = new byte[4096];
+        int read;
+        while ((read = await ctx.Request.Body.ReadAsync(buffer)) > 0)
+        {
+            total += read;
+            if (total > options.PublicWriteBodyLimit)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                await ctx.Response.WriteAsJsonAsync(new { error = "Die Anfrage ist zu groß." });
+                return;
+            }
+        }
+        ctx.Request.Body.Position = 0;
     }
 
     if (HttpMethods.IsPost(ctx.Request.Method) || HttpMethods.IsPatch(ctx.Request.Method)
@@ -177,6 +230,16 @@ app.Use(async (ctx, next) =>
                 await ctx.Response.WriteAsJsonAsync(new { error = "Ungültige Herkunft." });
                 return;
             }
+        }
+
+        if (!path.StartsWith("/api/webhooks", StringComparison.OrdinalIgnoreCase)
+            && SessionAuth.HasSessionCookie(ctx.Request)
+            && !SessionAuth.HasHeaderAuth(ctx.Request)
+            && !SessionAuth.CsrfValid(ctx.Request))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsJsonAsync(new { error = "Ungültige Sitzung." });
+            return;
         }
     }
 
@@ -199,7 +262,7 @@ app.Use(async (ctx, next) =>
             || path.Contains("/mfa/", StringComparison.OrdinalIgnoreCase))
             return;
         var auth = ctx.RequestServices.GetRequiredService<AuthService>();
-        var admin = await auth.ResolveAsync(ctx.Request.Headers["X-Admin-Token"], "admin");
+        var admin = await auth.ResolveAsync(SessionAuth.AdminToken(ctx.Request), "admin");
         if (admin is null) return;
         var activity = ctx.RequestServices.GetRequiredService<ActivityLogService>();
         await activity.RecordAsync(admin.Id, "admin_action", "admin", path, new { method = ctx.Request.Method, status = ctx.Response.StatusCode, at = DateTimeOffset.UtcNow });
@@ -208,6 +271,23 @@ app.Use(async (ctx, next) =>
     {
         // Die Admin-Aktion darf nicht an der Protokollierung scheitern.
     }
+});
+
+app.Use(async (ctx, next) =>
+{
+    if (!options.IsProduction && ctx.Request.Path.Equals("/robots.txt", StringComparison.OrdinalIgnoreCase))
+    {
+        ctx.Response.ContentType = "text/plain; charset=utf-8";
+        await ctx.Response.WriteAsync("User-agent: *\nDisallow: /\n");
+        return;
+    }
+    if (!options.IsProduction && ctx.Request.Path.Equals("/sitemap.xml", StringComparison.OrdinalIgnoreCase))
+    {
+        ctx.Response.ContentType = "application/xml; charset=utf-8";
+        await ctx.Response.WriteAsync("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>");
+        return;
+    }
+    await next();
 });
 
 if (Directory.Exists(options.FrontendRoot))
@@ -272,6 +352,42 @@ static void MapApi(WebApplication app)
         return Results.Json(new { stand, jobs, ads = Array.Empty<object>() });
     });
 
+    app.MapGet("/api/testjobs", async (AppDbContext db, HttpRequest req, string? lang) =>
+    {
+        var en = IsEnglish(req, lang);
+        var rows = await db.Jobs.Where(x => x.Publisher == TestJobsCatalog.CompanyName && x.SourceName == TestJobsCatalog.SourceName && x.Status == CatalogStatus.Published).ToListAsync();
+        var jobs = rows.Where(TestJobsCatalog.IsTestJob).Select(j => CatalogJson.JobRow(j, en));
+        return Results.Json(new { company = TestJobsCatalog.CompanyName, jobs });
+    });
+
+    app.MapPost("/api/jobs/{id}/apply", async (Guid id, HttpRequest req, AuthService auth, AppDbContext db, FieldEncryptor enc, OpsNotify ops) =>
+    {
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
+        if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
+        if (!user.EmailVerified) return Results.Json(new { error = "Bitte zuerst die E-Mail-Adresse bestätigen." }, statusCode: 403);
+        var job = await db.Jobs.FirstOrDefaultAsync(x => x.Id == id);
+        if (job is null || !TestJobsCatalog.IsTestJob(job) || job.Status != CatalogStatus.Published)
+            return Results.Json(new { error = "Bewerbungen sind nur intern für TESTJOBS möglich." }, statusCode: 403);
+        var recruiter = await db.Users.FirstOrDefaultAsync(x => x.Email == TestJobsCatalog.RecruiterEmail && x.Status != AccountStatus.Deleted && x.Status != AccountStatus.Locked);
+        if (recruiter is null) return Results.Json(new { error = "TESTJOBS ist nicht bereit." }, statusCode: 503);
+        if (recruiter.Id == user.Id) return Results.Json(new { error = "Auf die eigene Stelle kann nicht beworben werden." }, statusCode: 400);
+        var body = await Read(req);
+        var text = (Get(body, "body") ?? "").Trim();
+        if (text.Length < 20) return Results.Json(new { error = "Bitte eine interne Bewerbung mit mindestens 20 Zeichen schreiben." }, statusCode: 400);
+        var subject = "Bewerbung TESTJOBS: " + job.Title;
+        var conv = new Conversation { Subject = subject };
+        db.Conversations.Add(conv);
+        db.ConversationParticipants.Add(new ConversationParticipant { ConversationId = conv.Id, UserId = user.Id });
+        db.ConversationParticipants.Add(new ConversationParticipant { ConversationId = conv.Id, UserId = recruiter.Id });
+        var message = $"TESTBEWERBUNG\nStelle: {job.Title}\nFirma: TESTJOBS\n\n{text}";
+        db.Messages.Add(new PrivateMessage { ConversationId = conv.Id, SenderId = user.Id, BodyEncrypted = enc.Encrypt(message) });
+        await db.SaveChangesAsync();
+        await req.HttpContext.RequestServices.GetRequiredService<ActivityLogService>()
+            .RecordAsync(user.Id, "test_application", new { jobId = job.Id, conversationId = conv.Id, length = text.Length });
+        await ops.EventAsync("TESTJOBS-Bewerbung", $"Von: {user.Email}\nStelle: {job.Title}\nFirma: TESTJOBS\nGespräch: {conv.Id}\nLänge: {text.Length}");
+        return Results.Json(new { ok = true, conversationId = conv.Id, company = TestJobsCatalog.CompanyName });
+    });
+
     app.MapGet("/api/sponsored", () => Results.Json(new { listing = Array.Empty<object>(), event_ = Array.Empty<object>(), whitepaper = Array.Empty<object>() }));
 
     app.MapGet("/api/dir", async (AppDbContext db) =>
@@ -310,16 +426,25 @@ static void MapApi(WebApplication app)
     app.MapPost("/api/lead", async (HttpRequest req, AppDbContext db) =>
     {
         var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body) ?? [];
-        var email = Get(body, "email");
+        var email = Clip(Get(body, "email"), 200);
         if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
             return Results.Json(new { error = "Bitte eine gültige E-Mail-Adresse angeben." }, statusCode: 400);
+        var clipped = new Dictionary<string, object?>();
+        foreach (var pair in body)
+        {
+            var key = Clip(pair.Key, 40) ?? "";
+            clipped[key] = pair.Value.ValueKind == JsonValueKind.String
+                ? Clip(pair.Value.GetString(), 2000)
+                : JsonSerializer.Deserialize<object>(pair.Value.GetRawText());
+        }
+        var payload = JsonSerializer.Serialize(clipped);
         db.Leads.Add(new Lead
         {
-            Kind = Get(body, "kind") ?? "kontakt",
-            Name = Get(body, "name") ?? "",
-            Company = Get(body, "company") ?? "",
+            Kind = Clip(Get(body, "kind"), 40) ?? "kontakt",
+            Name = Clip(Get(body, "name"), 160) ?? "",
+            Company = Clip(Get(body, "company"), 160) ?? "",
             Email = email,
-            PayloadJson = JsonSerializer.Serialize(body)
+            PayloadJson = payload.Length > 16_000 ? payload[..16_000] : payload
         });
         await db.SaveChangesAsync();
         return Results.Json(new { ok = true });
@@ -328,24 +453,31 @@ static void MapApi(WebApplication app)
     app.MapPost("/api/report", async (HttpRequest req, AppDbContext db) =>
     {
         var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body) ?? [];
-        db.Reports.Add(new ContentReport { Target = Get(body, "target") ?? "", Reason = Get(body, "reason") ?? Get(body, "text") ?? "" });
+        db.Reports.Add(new ContentReport { Target = Clip(Get(body, "target"), 300) ?? "", Reason = Clip(Get(body, "reason") ?? Get(body, "text"), 2000) ?? "" });
         await db.SaveChangesAsync();
         return Results.Json(new { ok = true });
     });
 
-    app.MapPost("/api/newsletter", async (HttpRequest req, AppDbContext db, TokenHasher tokens, MailOutbox mail, AppOptions opt) =>
+    app.MapPost("/api/newsletter", async (HttpRequest req, AppDbContext db, TokenHasher tokens, MailOutbox mail, AppOptions opt, OpsNotify ops) =>
     {
         var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body) ?? [];
         var email = (Get(body, "email") ?? "").Trim().ToLowerInvariant();
         if (!email.Contains('@')) return Results.Json(new { error = "Bitte eine gültige E-Mail-Adresse angeben." }, statusCode: 400);
         var raw = tokens.NewToken(16);
+        var confirmUrl = $"{opt.PublicBaseUrl.TrimEnd('/')}/newsletter.html?bestaetigen={raw}";
+        var confirmHtml = MailTemplate.Html(opt, "Newsletter bestätigen",
+            "Bitte bestätigen Sie Ihre Newsletter-Anmeldung. Erst danach sind Sie angemeldet.",
+            new MailAction("Newsletter bestätigen", confirmUrl));
+        var sent = await mail.SendAsync(email, "ITAIHR Newsletter bestätigen", confirmUrl, confirmHtml);
+        if (opt.MailEnabled && !sent)
+            return Results.Json(new { error = "Die Bestätigungsmail konnte nicht gesendet werden. Bitte später erneut versuchen." }, statusCode: 503);
         var existing = await db.Subscribers.FirstOrDefaultAsync(x => x.Email == email);
         if (existing is null)
             db.Subscribers.Add(new NewsletterSubscriber { Email = email, TokenHash = tokens.Hash(raw) });
         else
             existing.TokenHash = tokens.Hash(raw);
         await db.SaveChangesAsync();
-        var sent = await mail.SendAsync(email, "ITAIHR Newsletter bestätigen", $"{opt.PublicBaseUrl}/newsletter.html?bestaetigen={raw}");
+        await ops.EventAsync("Newsletter-Anmeldung", $"E-Mail: {email}\nBestätigungsmail gesendet: {sent}");
         return Results.Json(new { ok = true, mail = sent });
     });
 
@@ -373,10 +505,10 @@ static void MapApi(WebApplication app)
     app.MapPost("/api/track", async (HttpRequest req, AppDbContext db) =>
     {
         var body = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(req.Body) ?? [];
-        var section = Get(body, "section") ?? Get(body, "s") ?? Get(body, "page") ?? Get(body, "p") ?? "seite";
+        var section = Clip(Get(body, "section") ?? Get(body, "s") ?? Get(body, "page") ?? Get(body, "p") ?? "seite", 80) ?? "seite";
         var day = DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd");
-        var row = await db.PageStats.FindAsync(day, section[..Math.Min(section.Length, 80)]);
-        if (row is null) db.PageStats.Add(new PageStat { Day = day, Section = section[..Math.Min(section.Length, 80)], Count = 1 });
+        var row = await db.PageStats.FindAsync(day, section);
+        if (row is null) db.PageStats.Add(new PageStat { Day = day, Section = section, Count = 1 });
         else row.Count++;
         await db.SaveChangesAsync();
         return Results.NoContent();
@@ -420,26 +552,30 @@ static void MapApi(WebApplication app)
         var body = await Read(req);
         var role = Get(body, "role") ?? RoleNames.User;
         var (ok, error, user) = await auth.RegisterAsync(Get(body, "email") ?? "", Get(body, "password") ?? "", Get(body, "name") ?? Get(body, "displayName") ?? "", role);
-        return ok ? Results.Json(new { ok = true, status = user!.Status.ToString() }) : Results.Json(new { error }, statusCode: 400);
+        if (ok) return Results.Json(new { ok = true, status = user!.Status.ToString() });
+        var mailFail = error?.Contains("Bestätigungsmail", StringComparison.Ordinal) == true;
+        return Results.Json(new { error }, statusCode: mailFail ? 503 : 400);
     });
 
-    app.MapPost("/api/auth/login", async (HttpRequest req, AuthService auth) =>
+    app.MapPost("/api/auth/login", async (HttpRequest req, AuthService auth, AppOptions opt) =>
     {
         var body = await Read(req);
         var (ok, error, token, user, mfa) = await auth.LoginAsync(Get(body, "email") ?? "", Get(body, "password") ?? "", Get(body, "totp"), admin: false, req.HttpContext.Connection.RemoteIpAddress?.ToString());
         if (!ok) return Results.Json(new { error, mfaRequired = mfa }, statusCode: 401);
+        SessionAuth.SetSession(req.HttpContext.Response, req, SessionAuth.UserCookie, token!, opt.SessionTtlHours);
         return Results.Json(new { token, user = PublicUser(user!) });
     });
 
     app.MapGet("/api/auth/me", async (HttpRequest req, AuthService auth) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
         return user is null ? Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401) : Results.Json(PublicUser(user));
     });
 
     app.MapPost("/api/auth/logout", async (HttpRequest req, AuthService auth) =>
     {
-        await auth.LogoutAsync(req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"]);
+        await auth.LogoutAsync(SessionAuth.UserToken(req));
+        SessionAuth.ClearSessions(req.HttpContext.Response, req);
         return Results.Json(new { ok = true });
     });
 
@@ -450,9 +586,8 @@ static void MapApi(WebApplication app)
         catch (JsonException) { return Results.Json(new { accepted = 0 }); }
         using (doc)
         {
-            var userToken = req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"].FirstOrDefault();
-            var user = await auth.ResolveAsync(userToken, "user")
-                       ?? await auth.ResolveAsync(req.Headers["X-Admin-Token"].FirstOrDefault(), "admin");
+            var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user")
+                       ?? await auth.ResolveAsync(SessionAuth.AdminToken(req), "admin");
             var n = await activity.IngestFeAsync(user?.Id, doc.RootElement);
             return Results.Json(new { accepted = n });
         }
@@ -460,7 +595,8 @@ static void MapApi(WebApplication app)
 
     app.MapPost("/api/admin/logout", async (HttpRequest req, AuthService auth) =>
     {
-        await auth.LogoutAsync(req.Headers["X-Admin-Token"]);
+        await auth.LogoutAsync(SessionAuth.AdminToken(req));
+        SessionAuth.ClearSessions(req.HttpContext.Response, req);
         return Results.Json(new { ok = true });
     });
 
@@ -476,7 +612,7 @@ static void MapApi(WebApplication app)
 
     app.MapPost("/api/auth/password", async (HttpRequest req, AuthService auth, AuditService audit) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var body = await Read(req);
         var (ok, error) = await auth.ChangePasswordAsync(user, Get(body, "old") ?? Get(body, "current"), Get(body, "new") ?? Get(body, "password") ?? "", requireCurrent: true);
@@ -493,7 +629,7 @@ static void MapApi(WebApplication app)
 
     app.MapGet("/api/auth/export", async (HttpRequest req, AuthService auth, AppDbContext db, FieldEncryptor enc) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var profile = await db.ProviderProfiles.FirstOrDefaultAsync(x => x.UserId == user.Id);
         var convIds = await db.ConversationParticipants.Where(x => x.UserId == user.Id).Select(x => x.ConversationId).ToListAsync();
@@ -517,7 +653,7 @@ static void MapApi(WebApplication app)
 
     app.MapPost("/api/auth/delete", async (HttpRequest req, AuthService auth, AppDbContext db, PasswordHasher passwords, AuditService audit) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-User-Token"].FirstOrDefault() ?? req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var body = await Read(req);
         var password = Get(body, "password") ?? "";
@@ -569,7 +705,7 @@ static void MapApi(WebApplication app)
         return ok ? Results.Json(new { ok = true }) : Results.Json(new { error }, statusCode: 400);
     });
 
-    app.MapPost("/api/provider/register", async (HttpRequest req, AuthService auth, AppDbContext db) =>
+    app.MapPost("/api/provider/register", async (HttpRequest req, AuthService auth, AppDbContext db, OpsNotify ops) =>
     {
         var body = await Read(req);
         if (!string.IsNullOrWhiteSpace(Get(body, "website_hp"))) return Results.Json(new { ok = true });
@@ -577,7 +713,11 @@ static void MapApi(WebApplication app)
         var password = Get(body, "password") ?? "";
         if (password.Length < 12) return Results.Json(new { error = "Das Passwort muss mindestens 12 Zeichen haben." }, statusCode: 400);
         var (ok, error, user) = await auth.RegisterAsync(email, password, Get(body, "contact") ?? "", RoleNames.Provider);
-        if (!ok || user is null) return Results.Json(new { error }, statusCode: 400);
+        if (!ok || user is null)
+        {
+            var mailFail = error?.Contains("Bestätigungsmail", StringComparison.Ordinal) == true;
+            return Results.Json(new { error }, statusCode: mailFail ? 503 : 400);
+        }
         var flags = new List<string>();
         var domain = email.Split('@').Last();
         if (new[] { "gmail.com", "web.de", "gmx.de", "gmx.net", "yahoo.com", "outlook.com", "hotmail.com", "t-online.de" }.Contains(domain))
@@ -597,25 +737,29 @@ static void MapApi(WebApplication app)
             FlagsJson = JsonSerializer.Serialize(flags)
         });
         await db.SaveChangesAsync();
-        return Results.Json(new { ok = true, mail = false, status = "email_offen" });
+        await ops.EventAsync("Neue Anbieter-Registrierung", $"E-Mail: {user.Email}\nFirma: {Get(body, "company")}\nKontakt: {Get(body, "contact")}\nLand: {Get(body, "country") ?? "DE"}");
+        return Results.Json(new { ok = true, mail = true, status = "email_offen" });
     });
 
-    app.MapPost("/api/provider/login", async (HttpRequest req, AuthService auth) =>
+    app.MapPost("/api/provider/login", async (HttpRequest req, AuthService auth, AppOptions opt) =>
     {
         var body = await Read(req);
         var (ok, error, token, _, _) = await auth.LoginAsync(Get(body, "email") ?? "", Get(body, "password") ?? "", Get(body, "totp"), false, req.HttpContext.Connection.RemoteIpAddress?.ToString());
-        return ok ? Results.Json(new { token }) : Results.Json(new { error }, statusCode: 401);
+        if (!ok) return Results.Json(new { error }, statusCode: 401);
+        SessionAuth.SetSession(req.HttpContext.Response, req, SessionAuth.ProviderCookie, token!, opt.SessionTtlHours);
+        return Results.Json(new { token });
     });
 
     app.MapPost("/api/provider/logout", async (HttpRequest req, AuthService auth) =>
     {
-        await auth.LogoutAsync(req.Headers["X-Provider-Token"]);
+        await auth.LogoutAsync(SessionAuth.ProviderToken(req));
+        SessionAuth.ClearSessions(req.HttpContext.Response, req);
         return Results.Json(new { ok = true });
     });
 
     app.MapPost("/api/provider/verify-email", async (HttpRequest req, AuthService auth) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.ProviderToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var body = await Read(req);
         var ok = await auth.VerifyEmailAsync(user, Get(body, "code") ?? "");
@@ -624,7 +768,7 @@ static void MapApi(WebApplication app)
 
     app.MapGet("/api/provider/me", async (HttpRequest req, AuthService auth, AppDbContext db) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.ProviderToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var profile = await db.ProviderProfiles.FirstOrDefaultAsync(x => x.UserId == user.Id);
         if (profile is null) return Results.Json(new { error = "Kein Anbieterkonto" }, statusCode: 404);
@@ -646,9 +790,9 @@ static void MapApi(WebApplication app)
         });
     });
 
-    app.MapPost("/api/order", async (HttpRequest req, AuthService auth, AppDbContext db) =>
+    app.MapPost("/api/order", async (HttpRequest req, AuthService auth, AppDbContext db, OpsNotify ops) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-Provider-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.ProviderToken(req), "user");
         if (user is null) return Results.Json(new { error = "Bitte melden Sie sich mit Ihrem Anbieter-Konto an." }, statusCode: 401);
         if (!user.EmailVerified || user.Status is AccountStatus.Locked or AccountStatus.Rejected)
             return Results.Json(new { error = "Ihr Konto ist noch nicht freigeschaltet." }, statusCode: 403);
@@ -743,6 +887,9 @@ static void MapApi(WebApplication app)
             paymentDto = await PaymentDtoAsync(db, payment, raw);
         }
         else await db.SaveChangesAsync();
+        var orderText = $"Bestellung: {order.Id}\nAnbieter: {user.Email}\nFirma: {profile.CompanyName}\nPaket: {pkg.De}\nMonate: {months}\nNetto: {net:0.00} EUR\nBrutto: {gross:0.00} EUR\nZahlungsart: {method}\nStatus: {order.Status}";
+        await ops.CustomerAsync(user.Email, "ITAIHR: Bestellung eingegangen", "Ihre Bestellung ist eingegangen.\n\n" + orderText);
+        await ops.EventAsync(pkg.Kind == "premium" ? "Kauf gestartet" : "Bestellung", orderText);
         return Results.Json(new { id = order.Id, status = order.Status.ToString(), net, vat, gross, payment = paymentDto });
     });
 
@@ -766,11 +913,12 @@ static void MapApi(WebApplication app)
         });
     });
 
-    app.MapGet("/api/payments/{id}", async (Guid id, string t, AppDbContext db, TokenHasher tokens, PayPalCheckoutService paypal, StripeCheckoutService stripe) =>
+    app.MapGet("/api/payments/{id}", async (Guid id, string t, AppDbContext db, TokenHasher tokens, PayPalCheckoutService paypal, StripeCheckoutService stripe, OpsNotify ops) =>
     {
         var payment = await db.Payments.FindAsync(id);
         if (payment is null || payment.TokenHash != tokens.Hash(t))
             return Results.Json(new { error = "Zahlung nicht gefunden" }, statusCode: 404);
+        var wasPaid = payment.Status == PaymentStatus.Paid;
         if (payment.Status == PaymentStatus.Pending && !string.IsNullOrWhiteSpace(payment.ExternalId))
         {
             try
@@ -780,6 +928,8 @@ static void MapApi(WebApplication app)
             }
             catch (Exception) { }
         }
+        if (!wasPaid && payment.Status == PaymentStatus.Paid)
+            await NotifyPaidAsync(db, ops, payment);
         return Results.Json(await PaymentDtoAsync(db, payment, t));
     });
 
@@ -828,7 +978,7 @@ static void MapApi(WebApplication app)
         return Results.Json(await PaymentDtoAsync(db, payment, t));
     });
 
-    app.MapPost("/api/webhooks/paypal", async (HttpRequest req, AppDbContext db, PayPalCheckoutService paypal) =>
+    app.MapPost("/api/webhooks/paypal", async (HttpRequest req, AppDbContext db, PayPalCheckoutService paypal, OpsNotify ops) =>
     {
         using var doc = await JsonDocument.ParseAsync(req.Body);
         var headers = req.Headers.ToDictionary(x => x.Key, x => x.Value.ToString(), StringComparer.OrdinalIgnoreCase);
@@ -844,13 +994,18 @@ static void MapApi(WebApplication app)
         {
             var payment = await db.Payments.FindAsync(paymentId);
             if (payment is not null && !string.IsNullOrWhiteSpace(payment.ExternalId))
+            {
+                var wasPaid = payment.Status == PaymentStatus.Paid;
                 await CaptureIfPaid(db, paypal, payment);
+                if (!wasPaid && payment.Status == PaymentStatus.Paid)
+                    await NotifyPaidAsync(db, ops, payment);
+            }
         }
         await db.SaveChangesAsync();
         return Results.Json(new { ok = true });
     });
 
-    app.MapPost("/api/webhooks/stripe", async (HttpRequest req, AppDbContext db, StripeCheckoutService stripe) =>
+    app.MapPost("/api/webhooks/stripe", async (HttpRequest req, AppDbContext db, StripeCheckoutService stripe, OpsNotify ops) =>
     {
         if (!stripe.WebhookReady)
             return Results.Json(new { error = "Stripe-Webhook ist nicht konfiguriert." }, statusCode: 503);
@@ -868,7 +1023,12 @@ static void MapApi(WebApplication app)
             if (payment is not null)
             {
                 if (stripeEvent.Type is "checkout.session.completed" or "checkout.session.async_payment_succeeded")
+                {
+                    var wasPaid = payment.Status == PaymentStatus.Paid;
                     await FulfillStripeIfPaid(db, stripe, payment, session);
+                    if (!wasPaid && payment.Status == PaymentStatus.Paid)
+                        await NotifyPaidAsync(db, ops, payment);
+                }
                 else if (stripeEvent.Type is "checkout.session.async_payment_failed")
                     payment.Status = PaymentStatus.Failed;
                 else if (stripeEvent.Type is "checkout.session.expired" && payment.Status == PaymentStatus.Pending)
@@ -881,7 +1041,7 @@ static void MapApi(WebApplication app)
 
     app.MapPost("/api/payments/{id}/simulate", () => Results.Json(new { error = "Zahlungssimulation ist deaktiviert." }, statusCode: 404));
 
-    app.MapPost("/api/admin/login", async (HttpRequest req, AuthService auth, AppDbContext db) =>
+    app.MapPost("/api/admin/login", async (HttpRequest req, AuthService auth, AppDbContext db, AppOptions opt) =>
     {
         var body = await Read(req);
         var email = Get(body, "email");
@@ -892,6 +1052,7 @@ static void MapApi(WebApplication app)
         }
         var (ok, error, token, user, mfa) = await auth.LoginAsync(email ?? "", Get(body, "password") ?? "", Get(body, "totp"), true, req.HttpContext.Connection.RemoteIpAddress?.ToString());
         if (!ok) return Results.Json(new { error, mfaRequired = mfa, mfaSetupRequired = user is { MfaEnabled: false } }, statusCode: 401);
+        SessionAuth.SetSession(req.HttpContext.Response, req, SessionAuth.AdminCookie, token!, opt.AdminSessionTtlHours);
         return Results.Json(new { token });
     });
 
@@ -1425,7 +1586,7 @@ static void MapApi(WebApplication app)
 
     app.MapGet("/api/messages/inbox", async (HttpRequest req, AuthService auth, AppDbContext db, FieldEncryptor enc) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-Provider-Token"].FirstOrDefault() ?? req.Headers["X-User-Token"], "user");
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
         if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
         var convIds = await db.ConversationParticipants.Where(x => x.UserId == user.Id).Select(x => x.ConversationId).ToListAsync();
         var conversations = await db.Conversations.Where(x => convIds.Contains(x.Id)).ToListAsync();
@@ -1454,10 +1615,11 @@ static void MapApi(WebApplication app)
         return Results.Json(rows);
     });
 
-    app.MapPost("/api/messages", async (HttpRequest req, AuthService auth, AppDbContext db, FieldEncryptor enc) =>
+    app.MapPost("/api/messages", async (HttpRequest req, AuthService auth, AppDbContext db, FieldEncryptor enc, OpsNotify ops) =>
     {
-        var user = await auth.ResolveAsync(req.Headers["X-Provider-Token"].FirstOrDefault() ?? req.Headers["X-User-Token"], "user");
-        if (user is null || !user.EmailVerified) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
+        var user = await auth.ResolveAsync(SessionAuth.UserToken(req), "user");
+        if (user is null) return Results.Json(new { error = "Nicht angemeldet" }, statusCode: 401);
+        if (!user.EmailVerified) return Results.Json(new { error = "Bitte zuerst die E-Mail-Adresse bestätigen." }, statusCode: 403);
         var body = await Read(req);
         var text = Get(body, "body") ?? "";
         if (string.IsNullOrWhiteSpace(text)) return Results.Json(new { error = "Nachricht fehlt" }, statusCode: 400);
@@ -1469,6 +1631,7 @@ static void MapApi(WebApplication app)
             await db.SaveChangesAsync();
             await req.HttpContext.RequestServices.GetRequiredService<ActivityLogService>()
                 .RecordAsync(user.Id, "message_sent", new { conversationId, length = text.Trim().Length });
+            await ops.EventAsync("Nachricht", $"Von: {user.Email}\nGespräch: {conversationId}\nLänge: {text.Trim().Length}\nInhalt wird nicht per E-Mail weitergegeben.");
             return Results.Json(new { id = conversationId });
         }
         Guid recipientId;
@@ -1492,6 +1655,8 @@ static void MapApi(WebApplication app)
         await db.SaveChangesAsync();
         await req.HttpContext.RequestServices.GetRequiredService<ActivityLogService>()
             .RecordAsync(user.Id, "message_sent", new { conversationId = conv.Id, length = text.Trim().Length });
+        var other = await db.Users.FindAsync(recipientId);
+        await ops.EventAsync("Nachricht", $"Von: {user.Email}\nAn: {other?.Email}\nBetreff: {conv.Subject}\nGespräch: {conv.Id}\nLänge: {text.Trim().Length}\nInhalt wird nicht per E-Mail weitergegeben.");
         return Results.Json(new { id = conv.Id });
     });
 }
@@ -1907,6 +2072,17 @@ static async Task CaptureIfPaid(AppDbContext db, PayPalCheckoutService paypal, P
     await db.SaveChangesAsync();
 }
 
+static async Task NotifyPaidAsync(AppDbContext db, OpsNotify ops, Payment payment)
+{
+    var order = await db.Orders.FindAsync(payment.OrderId);
+    var profile = order is null ? null : await db.ProviderProfiles.FindAsync(order.ProviderProfileId);
+    var user = profile is null ? null : await db.Users.FindAsync(profile.UserId);
+    var text = $"Zahlung: {payment.Id}\nBestellung: {payment.OrderId}\nAnbieter: {user?.Email}\nFirma: {profile?.CompanyName}\nBetrag: {payment.Amount:0.00} EUR\nZahlungsart: {payment.Method}\nStatus: bezahlt";
+    if (!string.IsNullOrWhiteSpace(user?.Email))
+        await ops.CustomerAsync(user.Email, "ITAIHR: Zahlung eingegangen", "Ihre Zahlung ist eingegangen.\n\n" + text);
+    await ops.EventAsync("Kauf bezahlt", text);
+}
+
 static string? FindPayPalCustomId(JsonElement root)
 {
     if (root.TryGetProperty("resource", out var resource))
@@ -1920,7 +2096,22 @@ static string? FindPayPalCustomId(JsonElement root)
 }
 
 static async Task<AppUser?> RequireAdmin(HttpRequest req, AuthService auth)
-    => await auth.ResolveAsync(req.Headers["X-Admin-Token"], "admin");
+    => await auth.ResolveAsync(SessionAuth.AdminToken(req), "admin");
+
+static bool IsPublicWrite(string path)
+    => path.Equals("/api/activity", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/assistant/log", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/lead", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/report", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/track", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/click", StringComparison.OrdinalIgnoreCase)
+       || path.Equals("/api/newsletter", StringComparison.OrdinalIgnoreCase);
+
+static string? Clip(string? value, int max)
+{
+    if (string.IsNullOrEmpty(value)) return value;
+    return value.Length <= max ? value : value[..max];
+}
 
 static object PublicUser(AppUser user) => new
 {
@@ -2013,6 +2204,7 @@ static AppOptions BuildOptions(string contentRoot)
         SmtpFrom = Environment.GetEnvironmentVariable("SMTP_FROM"),
         SmtpFromName = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SMTP_FROM_NAME")) ? "ITAIHR" : Environment.GetEnvironmentVariable("SMTP_FROM_NAME")!,
         AdminEmail = Environment.GetEnvironmentVariable("ADMIN_EMAIL"),
+        OpsNotifyEmail = Environment.GetEnvironmentVariable("OPS_NOTIFY_EMAIL"),
         PayPalClientId = Environment.GetEnvironmentVariable("PAYPAL_CLIENT_ID"),
         PayPalSecret = Environment.GetEnvironmentVariable("PAYPAL_SECRET"),
         PayPalEnv = Environment.GetEnvironmentVariable("PAYPAL_ENV") ?? "sandbox",
@@ -2038,7 +2230,9 @@ static AppOptions BuildOptions(string contentRoot)
             : Environment.GetEnvironmentVariable("AUDIT_KEY_DIR")!,
         AuditUnlockMinutes = int.TryParse(Environment.GetEnvironmentVariable("AUDIT_UNLOCK_MINUTES"), out var auditMin) && auditMin > 0 ? auditMin : 15,
         LoginRateLimit = ReadLimit("LOGIN_RATE_LIMIT", 10),
-        RequestRateLimit = ReadLimit("REQUEST_RATE_LIMIT", 120)
+        RequestRateLimit = ReadLimit("REQUEST_RATE_LIMIT", 120),
+        PublicWriteRateLimit = ReadLimit("PUBLIC_WRITE_RATE_LIMIT", 30),
+        PublicWriteBodyLimit = ReadLimit("PUBLIC_WRITE_BODY_LIMIT", 32_768)
     };
 }
 

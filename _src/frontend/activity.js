@@ -16,13 +16,8 @@
   function tokens() {
     const headers = { 'Content-Type': 'application/json' };
     try {
-      const itai = window.ITAI || {};
-      const user = itai.userToken || sessionStorage.getItem('itaihr_user_token');
-      const provider = itai.providerToken;
-      const admin = sessionStorage.getItem('itaihr_admin_token');
-      if (user) headers['X-User-Token'] = user;
-      else if (provider) headers['X-Provider-Token'] = provider;
-      if (admin) headers['X-Admin-Token'] = admin;
+      const m = document.cookie.match(/(?:^|; )itaihr_csrf=([^;]+)/);
+      if (m) headers['X-CSRF-Token'] = decodeURIComponent(m[1]);
     } catch {}
     return headers;
   }

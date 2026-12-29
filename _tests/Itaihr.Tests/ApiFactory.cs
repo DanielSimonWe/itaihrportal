@@ -28,6 +28,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("SECRET_KEY", Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
         Environment.SetEnvironmentVariable("ENCRYPTION_KEY_V1", EncryptionKey);
         Environment.SetEnvironmentVariable("ADMIN_EMAIL", "admin@example.com");
+        Environment.SetEnvironmentVariable("OPS_NOTIFY_EMAIL", "ops@example.com");
         Environment.SetEnvironmentVariable("ADMIN_PASSWORD", "AdminPassword12");
         Directory.CreateDirectory(MailDir);
         Directory.CreateDirectory(AuditDir);
@@ -45,6 +46,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("LLM_MODEL", "");
         Environment.SetEnvironmentVariable("LOGIN_RATE_LIMIT", "1000");
         Environment.SetEnvironmentVariable("REQUEST_RATE_LIMIT", "10000");
+        Environment.SetEnvironmentVariable("PUBLIC_WRITE_RATE_LIMIT", "10000");
+        Environment.SetEnvironmentVariable("PUBLIC_WRITE_BODY_LIMIT", "32768");
     }
 
     protected override Microsoft.Extensions.Hosting.IHost CreateHost(Microsoft.Extensions.Hosting.IHostBuilder builder)

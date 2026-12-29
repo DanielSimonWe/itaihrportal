@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Itaihr.Core.Domain;
 
 namespace Itaihr.Core.Catalog;
@@ -50,8 +52,10 @@ public static class CatalogJson
         var payload = Payload(job.PayloadJson);
         return new
         {
+            id = job.Id,
             t = job.Title,
             c = job.Publisher,
+            apply = TestJobsCatalog.IsTestJob(job) ? "internal" : "external",
             o = job.Location,
             l = job.Country,
             m = job.WorkMode ?? Str(payload, "m"),
@@ -63,7 +67,7 @@ public static class CatalogJson
             d = job.PublishedOn?.ToString("yyyy-MM-dd"),
             u = job.SourceUrl,
             s = job.SourceName,
-            x = english ? job.DescriptionEn ?? job.DescriptionDe : job.DescriptionDe,
+            x = Teaser(english ? job.DescriptionEn ?? job.DescriptionDe : job.DescriptionDe),
             verified = job.Verified,
             status = job.Status.ToString()
         };
@@ -71,6 +75,19 @@ public static class CatalogJson
 
     public static string? Str(Dictionary<string, object?> payload, string key)
         => payload.TryGetValue(key, out var value) ? value?.ToString() : null;
+
+    public static string? Teaser(string? text, int max = 180)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        var cleaned = Regex.Replace(text, "<[^>]+>", " ");
+        cleaned = WebUtility.HtmlDecode(cleaned);
+        cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim();
+        if (cleaned.Length <= max) return cleaned;
+        var cut = cleaned[..max];
+        var space = cut.LastIndexOf(' ');
+        if (space >= 80) cut = cut[..space];
+        return cut.TrimEnd('.', ',', ';', ':', '!', '?', '-') + " …";
+    }
 
     private static object? Convert(JsonElement value) => value.ValueKind switch
     {

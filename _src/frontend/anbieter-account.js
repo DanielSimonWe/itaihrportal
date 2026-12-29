@@ -110,12 +110,13 @@
   login && login.addEventListener('submit', function (e) {
     e.preventDefault();
     var d = data(login), btn = $('[type=submit]', login); btn.disabled = true; msg(login, '', T.send);
-    I.api('/api/provider/login', { email: d.email, password: d.password }).then(function (r) {
-      I.providerToken = r.token; msg(login, '', ''); login.reset();
+    I.api('/api/provider/login', { email: d.email, password: d.password }).then(function () {
+      I.providerToken = null; msg(login, '', ''); login.reset();
       return refresh().then(function () { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     }).catch(function (er) { msg(login, 'is-err', errText(er)); }).then(function () { btn.disabled = false; });
   });
 
   /* Nach erfolgreicher Bestellung Daten neu laden und Felder wieder vorbelegen */
   order && order.addEventListener('submit', function () { setTimeout(function () { if (me) refresh(); }, 1500); });
+  if (box) refresh();
 })();

@@ -63,6 +63,13 @@ public sealed class CatalogCleanupAgent(AppDbContext db, ILinkChecker links, ILo
             foreach (var entry in due.Take(batch))
             {
                 ct.ThrowIfCancellationRequested();
+                if (entry is JobPosting testJob && TestJobsCatalog.IsTestJob(testJob))
+                {
+                    entry.LinkCheckedAt = DateTimeOffset.UtcNow;
+                    entry.LinkFailures = 0;
+                    checkedLinks++;
+                    continue;
+                }
                 var probe = await links.CheckAsync(entry.SourceUrl, ct);
                 entry.LinkCheckedAt = DateTimeOffset.UtcNow;
                 checkedLinks++;

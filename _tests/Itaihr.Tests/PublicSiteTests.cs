@@ -48,7 +48,13 @@ public class PublicSiteTests
         var res = await client.GetAsync("/api/health");
         Assert.Equal("nosniff", res.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.Equal("DENY", res.Headers.GetValues("X-Frame-Options").Single());
-        Assert.Contains("frame-ancestors 'none'", res.Headers.GetValues("Content-Security-Policy").Single());
+        var csp = res.Headers.GetValues("Content-Security-Policy").Single();
+        Assert.Contains("frame-ancestors 'none'", csp);
+        Assert.Contains("script-src 'self'", csp);
+        Assert.Contains("base-uri 'self'", csp);
+        Assert.Contains("form-action 'self'", csp);
+        Assert.DoesNotContain("script-src 'self' 'unsafe-inline'", csp);
+        Assert.Equal("noindex, nofollow", res.Headers.GetValues("X-Robots-Tag").Single());
     }
 
     [Fact]
@@ -161,7 +167,7 @@ public class PublicSiteTests
     public async Task Public_assets_and_homepage_headers_are_served()
     {
         var client = _factory.CreateClient();
-        foreach (var path in new[] { "/style.css", "/admin.css", "/admin.js", "/admin-pages.js" })
+        foreach (var path in new[] { "/style.css", "/admin.css", "/admin.js", "/admin-pages.js", "/config.js", "/speculation.json", "/data/pricing.js" })
             (await client.GetAsync(path)).EnsureSuccessStatusCode();
         var home = await client.GetAsync("/");
         home.EnsureSuccessStatusCode();

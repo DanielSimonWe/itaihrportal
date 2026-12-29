@@ -13,11 +13,18 @@
     toBoard: (j, p) => p ? `All ${j} jobs and ${p} project offers in the EU HR job board` : `All ${j} jobs in the EU HR job board`, noProj: 'No project offers are published at the moment. Companies can post projects via', noProjLink: 'Advertise', noProjUrl: 'advertise.html#bestellen', modes: ['Remote', 'Hybrid', 'On-site'], contracts: ['Permanent', 'Fixed-term', 'Part-time', 'Student job / internship', 'Freelance / project']
   } : {
     all: 'Alle', jobs: 'Stellen', projects: 'Projektangebote', cat: 'Kategorie', area: 'Bereich', allAreas: 'Alle Bereiche', mode: 'Arbeitsmodell', contract: 'Vertragsart', land: 'Land', allLands: 'Alle Länder', q: 'Suche', ph: 'Titel, Unternehmen, Ort oder Stichwort', entry: 'Nur Einstieg (Praktikum, Werkstudium, Trainee, Junior)',
-    found: n => `${n} ${n === 1 ? 'Angebot' : 'Angebote'} gefunden`, more: n => `Weitere anzeigen (${n})`, none: 'Keine passenden Angebote. Passen Sie die Filter an oder', reset: 'setzen Sie sie zurück', posted: 'veröffentlicht', view: 'Beim Arbeitgeber ansehen', interest: 'Interesse melden', start: 'Start', dur: 'Dauer', load: 'Auslastung', proj: 'Projekt', entryTag: 'Einstieg', newTab: ' (öffnet in neuem Tab)',
+    found: n => `${n} ${n === 1 ? 'Angebot' : 'Angebote'} gefunden`, more: n => `Weitere anzeigen (${n})`, none: 'Keine passenden Angebote. Passen Sie die Filter an oder', reset: 'setzen Sie sie zurück', posted: 'veröffentlicht', view: 'Beim Arbeitgeber ansehen', apply: 'Intern bewerben', applyNeed: 'Bitte zuerst anmelden.', applyOk: 'Bewerbung intern gesendet.', applyAsk: 'Kurze interne Bewerbung für diese TESTJOBS-Stelle:', interest: 'Interesse melden', start: 'Start', dur: 'Dauer', load: 'Auslastung', proj: 'Projekt', entryTag: 'Einstieg', newTab: ' (öffnet in neuem Tab)',
     toBoard: (j, p) => p ? `Alle ${j} Stellen und ${p} Projektangebote in der EU HR Jobbörse` : `Alle ${j} Stellen in der EU HR Jobbörse`, noProj: 'Derzeit sind keine Projektangebote veröffentlicht. Unternehmen können Projekte über', noProjLink: 'Für Anbieter', noProjUrl: 'anbieter.html#bestellen', modes: ['Remote', 'Hybrid', 'Vor Ort'], contracts: ['Festanstellung', 'Befristet', 'Teilzeit', 'Werkstudium/Praktikum', 'Freelance/Projekt']
   };
   const CATS = ['HR', 'IT & HR', 'AI & HR'];
   const fmt = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-'); return EN ? `${d}/${m}/${y}` : `${d}.${m}.${y}`; };
+  const teaser = s => {
+    const t = String(s == null ? '' : s).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (t.length <= 180) return t;
+    const cut = t.slice(0, 180);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > 80 ? cut.slice(0, sp) : cut).replace(/[.,;:!?-]+$/, '') + ' …';
+  };
 
   /* Felder für Live-Daten ohne Kategorie ergänzen */
   const guessG = j => j.g || (/workday|successfactors|sap|hris|hr-it|hr it|analytics|daten|data|it /i.test(j.a || '') ? 'IT & HR' : /ki|ai/i.test(j.a || '') ? 'AI & HR' : 'HR');
@@ -78,13 +85,16 @@
     if (i.k === 'projekt') return `<li class="job job--proj">
         <div><div class="job__title">${esc(i.t)}</div>
           <div class="job__meta"><span><b>${esc(i.c)}</b></span><span>${esc(i.o)}</span><span>${esc(i.l)}</span><span>${T.start} ${esc(i.start)}</span><span>${T.dur} ${esc(i.dur)}</span><span>${T.load} ${esc(i.load)}</span></div>
-          <p class="job__teaser">${esc(i.x)}</p></div>
+          <p class="job__teaser">${esc(teaser(i.x))}</p></div>
         <div class="job__right">${tags}<button type="button" class="link-btn" data-open="dlgKontakt" data-topic="${esc(T.projects + ': ' + i.id + ' ' + i.t)}">${T.interest}</button></div></li>`;
+    const internal = i.apply === 'internal' || i.c === 'TESTJOBS';
+    const title = internal ? `<span>${esc(i.t)}</span>` : `<a href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${esc(i.t)}</a>`;
+    const action = internal ? `<button type="button" class="link-btn" data-apply="${esc(i.id)}">${T.apply}</button>` : ext(i.u, T.view);
     return `<li class="job${i.ad ? ' job--ad' : ''}">
-        <div><div class="job__title"><a href="${esc(i.u)}" target="_blank" rel="noopener noreferrer">${esc(i.t)}</a></div>
+        <div><div class="job__title">${title}</div>
           <div class="job__meta"><span><b>${esc(i.c)}</b></span><span>${esc(i.o)}</span><span>${esc(i.l)}</span><span>${T.posted} ${fmt(i.d)}</span></div>
-          ${i.x ? `<p class="job__teaser">${esc(i.x)}</p>` : ''}</div>
-        <div class="job__right">${tags}<span class="tag">${esc(i.a)}</span>${ext(i.u, T.view)}</div></li>`;
+          ${i.x ? `<p class="job__teaser">${esc(teaser(i.x))}</p>` : ''}</div>
+        <div class="job__right">${tags}<span class="tag">${esc(i.a)}</span>${internal ? '<span class="tag">TEST</span>' : ''}${action}</div></li>`;
   }
   function sync() {
     root.querySelectorAll('.jb-seg__b').forEach(b => b.setAttribute('aria-pressed', String(st[b.dataset.f] === b.dataset.v)));
@@ -106,7 +116,21 @@
     const s = e.target.closest('.jb-seg__b');
     if (s) { st[s.dataset.f] = s.dataset.v; fillSelects(); render(); return; }
     if (e.target.closest('[data-more]')) { shown += PAGE; render(false); return; }
-    if (e.target.closest('[data-reset]')) { Object.keys(st).forEach(k => st[k] = k === 'e' ? false : ''); restore(); fillSelects(); render(); }
+    if (e.target.closest('[data-reset]')) { Object.keys(st).forEach(k => st[k] = k === 'e' ? false : ''); restore(); fillSelects(); render(); return; }
+    const applyBtn = e.target.closest('[data-apply]');
+    if (!applyBtn) return;
+    const csrf = () => { const m = document.cookie.match(/(?:^|; )itaihr_csrf=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
+    fetch('/api/auth/me', { credentials: 'same-origin' }).then(async me => {
+      if (!me.ok) { alert(T.applyNeed); location.href = 'konto.html'; return; }
+      const text = prompt(T.applyAsk);
+      if (!text) return;
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrf()) headers['X-CSRF-Token'] = csrf();
+      const r = await fetch('/api/jobs/' + applyBtn.dataset.apply + '/apply', { method: 'POST', credentials: 'same-origin', headers, body: JSON.stringify({ body: text }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Fehler');
+      alert(T.applyOk);
+    }).catch(err => alert(err.message));
   });
   root.addEventListener('input', e => {
     const el = e.target;

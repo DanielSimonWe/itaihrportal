@@ -17,13 +17,14 @@
     yourId: 'Ihre Konto-ID', open: 'Gespräch öffnen', exported: 'Export heruntergeladen.', deleted: 'Konto gelöscht.',
     you: 'Sie', them: 'Andere Person'
   };
-  const tokenKey = 'itaihr_user_token';
-  const save = t => { I.userToken = t; try { t ? sessionStorage.setItem(tokenKey, t) : sessionStorage.removeItem(tokenKey); } catch {} };
-  try { I.userToken = sessionStorage.getItem(tokenKey); } catch { I.userToken = null; }
+  const csrf = () => { const m = document.cookie.match(/(?:^|; )itaihr_csrf=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
+  const save = () => { I.userToken = null; };
+  I.userToken = null;
+  try { sessionStorage.removeItem('itaihr_user_token'); } catch {}
 
   async function userApi(path, body, method) {
     const headers = { 'X-Lang': I.LANG, 'Content-Type': 'application/json' };
-    if (I.userToken) headers['X-User-Token'] = I.userToken;
+    if (csrf()) headers['X-CSRF-Token'] = csrf();
     const res = await fetch(path, { method: method || (body ? 'POST' : 'GET'), headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || (EN ? 'Error' : 'Fehler'));
@@ -84,7 +85,7 @@
     const msg = e.target.querySelector('.form-msg');
     try {
       const d = await userApi('/api/auth/login', { email: e.target.email.value, password: e.target.password.value });
-      save(d.token); showDash(d.user); msg.className = 'form-msg is-ok'; msg.textContent = '';
+      save(); showDash(d.user); msg.className = 'form-msg is-ok'; msg.textContent = '';
     } catch (err) { msg.className = 'form-msg is-err'; msg.textContent = err.message; }
   });
 
@@ -124,7 +125,7 @@
     try {
       await userApi('/api/auth/password', { old: e.target.old.value, new: e.target.new.value });
       msg.className = 'form-msg is-ok'; msg.textContent = T.pwOk;
-      save(null); if (dash) dash.hidden = true; if (loginBox) loginBox.hidden = false;
+      save(); if (dash) dash.hidden = true; if (loginBox) loginBox.hidden = false;
     } catch (err) { msg.className = 'form-msg is-err'; msg.textContent = err.message; }
   });
 
@@ -166,15 +167,15 @@
     if (!confirm(EN ? 'Delete this account permanently?' : 'Dieses Konto wirklich löschen?')) return;
     try {
       await userApi('/api/auth/delete', { password: e.target.password.value });
-      save(null); msg.className = 'form-msg is-ok'; msg.textContent = T.deleted;
+      save(); msg.className = 'form-msg is-ok'; msg.textContent = T.deleted;
       if (dash) dash.hidden = true; if (loginBox) loginBox.hidden = false;
     } catch (err) { msg.className = 'form-msg is-err'; msg.textContent = err.message; }
   });
 
   $('#kontoLogout')?.addEventListener('click', async () => {
     try { await userApi('/api/auth/logout', {}); } catch {}
-    save(null); if (dash) dash.hidden = true; if (loginBox) loginBox.hidden = false;
+    save(); if (dash) dash.hidden = true; if (loginBox) loginBox.hidden = false;
   });
 
-  if (I.userToken) userApi('/api/auth/me').then(showDash).catch(() => save(null));
+  userApi('/api/auth/me').then(showDash).catch(() => save());
 })();

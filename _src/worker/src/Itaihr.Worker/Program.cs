@@ -18,6 +18,7 @@ builder.Services.AddDbContext<AppDbContext>(opt =>
         opt.UseSqlite(options.ConnectionString);
 });
 builder.Services.AddScoped<MailOutbox>();
+builder.Services.AddScoped<OpsNotify>();
 builder.Services.AddScoped<AdminActivityDigestService>();
 builder.Services.AddScoped<JobQueueService>();
 builder.Services.AddHttpClient<LlmReviewClient>();
@@ -66,6 +67,7 @@ static AppOptions BuildOptions()
         SmtpFrom = Environment.GetEnvironmentVariable("SMTP_FROM"),
         SmtpFromName = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SMTP_FROM_NAME")) ? "ITAIHR" : Environment.GetEnvironmentVariable("SMTP_FROM_NAME")!,
         AdminEmail = Environment.GetEnvironmentVariable("ADMIN_EMAIL"),
+        OpsNotifyEmail = Environment.GetEnvironmentVariable("OPS_NOTIFY_EMAIL"),
         LlmProvider = Environment.GetEnvironmentVariable("LLM_PROVIDER") ?? "none",
         LlmBaseUrl = Environment.GetEnvironmentVariable("LLM_BASE_URL"),
         LlmApiKey = Environment.GetEnvironmentVariable("LLM_API_KEY"),
